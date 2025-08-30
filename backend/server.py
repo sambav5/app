@@ -73,6 +73,33 @@ class DashboardStats(BaseModel):
     new_orders: int = 0
     in_progress: int = 0
 
+class ChatMessage(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    conversation_id: str
+    sender_id: str
+    sender_type: str  # 'dentist' or 'lab'
+    text: str
+    message_type: str = 'text'  # 'text', 'image', 'order_update'
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    is_read: bool = False
+    order_reference: Optional[str] = None
+
+class ChatConversation(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    dentist_id: str
+    lab_id: str
+    dentist_name: str
+    lab_name: str
+    last_message: str
+    last_message_time: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    order_reference: Optional[str] = None
+
+class SendMessageRequest(BaseModel):
+    text: str
+    message_type: str = 'text'
+    order_reference: Optional[str] = None
+
 # Helper Functions
 def generate_otp() -> str:
     """Generate a 6-digit OTP"""
@@ -221,6 +248,136 @@ async def get_lab_dashboard(current_user: dict = Depends(get_current_user)):
     )
     
     return {"stats": stats.dict()}
+
+# Chat Routes
+@api_router.get("/dentist/chat/conversations")
+async def get_dentist_conversations(current_user: dict = Depends(get_current_user)):
+    """Get dentist's chat conversations"""
+    if current_user["role"] != "dentist":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Mock data for now
+    conversations = [
+        {
+            "id": "1",
+            "labName": "Premium Dental Lab",
+            "labId": "lab1",
+            "lastMessage": "The crown for John Smith is ready for pickup. Quality looks excellent!",
+            "lastMessageTime": "2024-01-15T14:30:00Z",
+            "unreadCount": 2,
+            "isOnline": True,
+            "avatar": "PD",
+            "orderReference": "#ORD-001",
+        }
+    ]
+    
+    return {"conversations": conversations}
+
+@api_router.get("/lab/chat/conversations")
+async def get_lab_conversations(current_user: dict = Depends(get_current_user)):
+    """Get lab's chat conversations"""
+    if current_user["role"] != "lab":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Mock data for now
+    conversations = [
+        {
+            "id": "1",
+            "dentistName": "Dr. Sarah Johnson",
+            "dentistId": "dentist1",
+            "lastMessage": "The crown preparation looks good. When can we expect delivery?",
+            "lastMessageTime": "2024-01-15T14:30:00Z",
+            "unreadCount": 1,
+            "isOnline": True,
+            "avatar": "SJ",
+            "orderReference": "#ORD-001",
+            "priority": "high",
+        }
+    ]
+    
+    return {"conversations": conversations}
+
+@api_router.get("/dentist/chat/{conversation_id}/messages")
+async def get_dentist_messages(conversation_id: str, current_user: dict = Depends(get_current_user)):
+    """Get messages for a dentist's conversation"""
+    if current_user["role"] != "dentist":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Mock messages for now
+    messages = [
+        {
+            "id": "1",
+            "text": "Hi! I have a question about the crown order for John Smith.",
+            "timestamp": "2024-01-15T10:00:00Z",
+            "senderId": "dentist1",
+            "senderType": "dentist",
+            "isRead": True,
+            "messageType": "text",
+            "orderReference": "#ORD-001",
+        },
+        {
+            "id": "2",
+            "text": "Hello! Sure, what would you like to know about the crown?",
+            "timestamp": "2024-01-15T10:05:00Z",
+            "senderId": "lab1",
+            "senderType": "lab",
+            "isRead": True,
+            "messageType": "text",
+        }
+    ]
+    
+    return {"messages": messages, "isLabOnline": True}
+
+@api_router.get("/lab/chat/{conversation_id}/messages")
+async def get_lab_messages(conversation_id: str, current_user: dict = Depends(get_current_user)):
+    """Get messages for a lab's conversation"""
+    if current_user["role"] != "lab":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Mock messages for now (same as dentist view but from lab perspective)
+    messages = [
+        {
+            "id": "1",
+            "text": "Hi! I have a question about the crown order for John Smith.",
+            "timestamp": "2024-01-15T10:00:00Z",
+            "senderId": "dentist1",
+            "senderType": "dentist",
+            "isRead": True,
+            "messageType": "text",
+            "orderReference": "#ORD-001",
+        },
+        {
+            "id": "2",
+            "text": "Hello! Sure, what would you like to know about the crown?",
+            "timestamp": "2024-01-15T10:05:00Z",
+            "senderId": "lab1",
+            "senderType": "lab",
+            "isRead": True,
+            "messageType": "text",
+        }
+    ]
+    
+    return {"messages": messages, "isDentistOnline": True}
+
+@api_router.post("/dentist/chat/{conversation_id}/send")
+async def send_dentist_message(conversation_id: str, request: SendMessageRequest, current_user: dict = Depends(get_current_user)):
+    """Send a message from dentist"""
+    if current_user["role"] != "dentist":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # In a real implementation, save the message to database
+    # For now, just return success
+    return {"success": True, "message": "Message sent"}
+
+@api_router.post("/lab/chat/{conversation_id}/send")
+async def send_lab_message(conversation_id: str, request: SendMessageRequest, current_user: dict = Depends(get_current_user)):
+    """Send a message from lab"""
+    if current_user["role"] != "lab":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # In a real implementation, save the message to database
+    # For now, just return success
+    return {"success": True, "message": "Message sent"}
 
 # Test Routes
 @api_router.get("/")
