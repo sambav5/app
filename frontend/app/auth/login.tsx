@@ -93,12 +93,15 @@ export default function LoginScreen() {
         await AsyncStorage.setItem('userId', data.user_id);
         await AsyncStorage.setItem('phoneNumber', phoneNumber);
 
-        // Navigate to appropriate dashboard
-        if (role === 'dentist') {
-          router.replace('/dentist/dashboard');
-        } else {
-          router.replace('/lab/dashboard');
-        }
+        // Add small delay to ensure AsyncStorage operations complete
+        setTimeout(() => {
+          // Navigate to appropriate dashboard
+          if (role === 'dentist') {
+            router.push('/dentist/dashboard');
+          } else {
+            router.push('/lab/dashboard');
+          }
+        }, 100);
       } else {
         Alert.alert('Error', data.detail || 'Invalid OTP');
       }
