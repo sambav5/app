@@ -1,4 +1,5 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -6,10 +7,11 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Optional
 import uuid
-from datetime import datetime
-
+from datetime import datetime, timedelta
+import jwt
+import random
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,38 +21,215 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
+# JWT Secret Key (in production, use a secure secret)
+JWT_SECRET = "dental_app_secret_key_change_in_production"
+JWT_ALGORITHM = "HS256"
+
 # Create the main app without a prefix
 app = FastAPI()
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Security
+security = HTTPBearer()
 
-# Define Models
-class StatusCheck(BaseModel):
+# Pydantic Models
+class User(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    phone_number: str
+    role: str  # 'dentist' or 'lab'
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class OTPRequest(BaseModel):
+    phone_number: str
+    role: str
 
-# Add your routes to the router instead of directly to app
+class OTPVerification(BaseModel):
+    phone_number: str
+    otp: str
+    role: str
+
+class OTPStorage(BaseModel):
+    phone_number: str
+    otp: str
+    role: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    expires_at: datetime = Field(default_factory=lambda: datetime.utcnow() + timedelta(minutes=10))
+
+class LoginResponse(BaseModel):
+    token: str
+    user_id: str
+    role: str
+    message: str
+
+class DashboardStats(BaseModel):
+    total_orders: int = 0
+    pending_orders: int = 0
+    completed_orders: int = 0
+    total_labs: int = 0
+    new_orders: int = 0
+    in_progress: int = 0
+
+# Helper Functions
+def generate_otp() -> str:
+    """Generate a 6-digit OTP"""
+    return str(random.randint(100000, 999999))
+
+def create_jwt_token(user_id: str, role: str) -> str:
+    """Create JWT token for user"""
+    payload = {
+        "user_id": user_id,
+        "role": role,
+        "exp": datetime.utcnow() + timedelta(hours=24)
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Verify JWT token and return current user"""
+    try:
+        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = payload.get("user_id")
+        role = payload.get("role")
+        
+        if not user_id or not role:
+            raise HTTPException(status_code=401, detail="Invalid token")
+        
+        # Get user from database
+        user = await db.users.find_one({"id": user_id})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.JWTError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+# Authentication Routes
+@api_router.post("/auth/send-otp")
+async def send_otp(request: OTPRequest):
+    """Send OTP to phone number"""
+    # Validate phone number format
+    if not request.phone_number.isdigit() or len(request.phone_number) != 10:
+        raise HTTPException(status_code=400, detail="Invalid phone number format")
+    
+    if request.role not in ['dentist', 'lab']:
+        raise HTTPException(status_code=400, detail="Invalid role")
+    
+    # Generate OTP
+    otp = generate_otp()
+    
+    # Store OTP in database
+    otp_data = OTPStorage(
+        phone_number=request.phone_number,
+        otp=otp,
+        role=request.role
+    )
+    
+    # Remove any existing OTP for this phone number
+    await db.otp_storage.delete_many({"phone_number": request.phone_number})
+    
+    # Insert new OTP
+    await db.otp_storage.insert_one(otp_data.dict())
+    
+    # In production, send SMS here
+    # For now, log the OTP (remove in production)
+    print(f"OTP for {request.phone_number}: {otp}")
+    
+    return {"message": "OTP sent successfully", "otp": otp}  # Remove otp from response in production
+
+@api_router.post("/auth/verify-otp", response_model=LoginResponse)
+async def verify_otp(request: OTPVerification):
+    """Verify OTP and login user"""
+    # Find OTP in database
+    otp_record = await db.otp_storage.find_one({
+        "phone_number": request.phone_number,
+        "otp": request.otp,
+        "role": request.role
+    })
+    
+    if not otp_record:
+        raise HTTPException(status_code=400, detail="Invalid OTP")
+    
+    # Check if OTP is expired
+    if datetime.utcnow() > otp_record['expires_at']:
+        await db.otp_storage.delete_one({"_id": otp_record["_id"]})
+        raise HTTPException(status_code=400, detail="OTP expired")
+    
+    # Find or create user
+    user = await db.users.find_one({
+        "phone_number": request.phone_number,
+        "role": request.role
+    })
+    
+    if not user:
+        # Create new user
+        user_data = User(
+            phone_number=request.phone_number,
+            role=request.role
+        )
+        await db.users.insert_one(user_data.dict())
+        user_id = user_data.id
+    else:
+        user_id = user["id"]
+    
+    # Clean up OTP
+    await db.otp_storage.delete_one({"_id": otp_record["_id"]})
+    
+    # Generate JWT token
+    token = create_jwt_token(user_id, request.role)
+    
+    return LoginResponse(
+        token=token,
+        user_id=user_id,
+        role=request.role,
+        message="Login successful"
+    )
+
+# Dashboard Routes
+@api_router.get("/dentist/dashboard")
+async def get_dentist_dashboard(current_user: dict = Depends(get_current_user)):
+    """Get dentist dashboard data"""
+    if current_user["role"] != "dentist":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Get statistics (for now, return mock data)
+    stats = DashboardStats(
+        total_orders=5,
+        pending_orders=2,
+        completed_orders=3,
+        total_labs=8
+    )
+    
+    return {"stats": stats.dict()}
+
+@api_router.get("/lab/dashboard")
+async def get_lab_dashboard(current_user: dict = Depends(get_current_user)):
+    """Get lab dashboard data"""
+    if current_user["role"] != "lab":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Get statistics (for now, return mock data)
+    stats = DashboardStats(
+        total_orders=12,
+        new_orders=3,
+        in_progress=4,
+        completed_orders=5
+    )
+    
+    return {"stats": stats.dict()}
+
+# Test Routes
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Dental Order Management API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
+@api_router.get("/health")
+async def health_check():
+    return {"status": "healthy", "timestamp": datetime.utcnow()}
 
 # Include the router in the main app
 app.include_router(api_router)
